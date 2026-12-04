@@ -11,6 +11,7 @@ import * as awarenessProtocol from 'y-protocols/awareness';
 import { ApplyEditRequest, BinaryData, BinaryResponse, ClientTextSelection, CloseTextDocumentParams, DidChangeTextDocumentParams, DidChangeTextSelectionParams, EditorOpenedNotification, GetBufferRequest, OpenTextDocumentParams, fromBinaryMessage, GetDocumentContent, JoinSessionRequest, OnInitNotification, PeerInfoNotification, PeerJoinedNotification, PeerLeftNotification, SessionClosedNotification, toBinaryMessage, UpdateTextSelection } from './messages.js';
 import { MessageConnection } from 'vscode-jsonrpc';
 import { VersionedClientDocument } from './versioned-client-document.js';
+import { reportErrors } from './error-reporting.js';
 
 export interface CollaborationInstanceOptions {
     /** See {@link VersionedClientDocumentOptions.editTimeout} */
@@ -103,30 +104,28 @@ export class CollaborationInstance implements types.Disposable {
             this.clientConnection.sendNotification(PeerInfoNotification, peer);
         });
 
-        octConnection.editor.onOpen(async (peerId, documentPath) => {
-            if (this.isHost && !this.YjsDoc.share.has(documentPath)) {
-                // editor.open is addressed at the host (see shareDocument), so this only ever
-                // fires on the host's own instance. Seed the shared text with the real file
-                // content, read via this peer's own native client, instead of leaving every
-                // peer's replica blank until the host's client opens the document. The client
-                // syncs it once it sends `document/open` for it.
-                const text = this.decoder.decode((await this.readOwnFile(documentPath)).content);
-                if (this.isDisposed) {
-                    return;
+        // The OCP connection does not await notification and broadcast handlers: their errors are
+        // reported to the client, as an unhandled rejection would terminate the process.
+        octConnection.editor.onOpen(reportErrors(clientConnection, async (peerId: string, documentPath: string) => {
+            try {
+                if (this.isHost && !this.YjsDoc.share.has(documentPath)) {
+                    // editor.open is addressed at the host (see shareDocument), so this only ever
+                    // fires on the host's own instance. Seed the shared text with the real file
+                    // content, read via this peer's own native client, instead of leaving every
+                    // peer's replica blank until the host's client opens the document. The client
+                    // syncs it once it sends `document/open` for it.
+                    await this.seedFromOwnFile(documentPath);
                 }
-                const ytext = this.YjsDoc.getText(documentPath);
-                if (ytext.length === 0 && text.length > 0) {
-                    // The shared text holds `\n` line endings only, as seeded by every other client
-                    ytext.insert(0, normalizeLineEndings(text));
+            } finally {
+                // Even if the file could not be read: the path comes from a guest and may not be a
+                // readable file. The client decides whether it can open it, and seeds it if it does.
+                if (!this.isDisposed) {
+                    this.clientConnection.sendNotification(EditorOpenedNotification, documentPath, peerId);
                 }
             }
-            if (this.isDisposed) {
-                return;
-            }
-            this.clientConnection.sendNotification(EditorOpenedNotification, documentPath, peerId);
-        });
+        }));
 
-        octConnection.room.onJoin(async (_, peer) => {
+        octConnection.room.onJoin(reportErrors(clientConnection, async (_: string, peer: types.Peer) => {
             if (isHost && workspace) {
                 // Only initialize the user if we are the host
                 const initData: types.InitData = {
@@ -147,9 +146,9 @@ export class CollaborationInstance implements types.Disposable {
             // encryption key cache - includes everyone already in the room.
             this.peers.set(peer.id, peer);
             this.clientConnection.sendNotification(PeerJoinedNotification, peer);
-        });
+        }));
 
-        octConnection.room.onLeave(async (_, peer) => {
+        octConnection.room.onLeave((_, peer) => {
             this.peers.delete(peer.id);
             this.clientConnection.sendNotification(PeerLeftNotification, peer);
         });
@@ -217,6 +216,22 @@ export class CollaborationInstance implements types.Disposable {
         // wrap its FileContent response as a BinaryData envelope.
         const result = await this.clientConnection.sendRequest('fileSystem/readFile', documentPath, id);
         return (BinaryData.is(result) ? fromBinaryMessage(result.data) : result) as types.FileData;
+    }
+
+    private async seedFromOwnFile(documentPath: string): Promise<void> {
+        const file = await this.readOwnFile(documentPath);
+        if (!types.isObject<types.FileData>(file) || !(file.content instanceof Uint8Array)) {
+            throw new Error(`Failed to read ${documentPath} from the client: fileSystem/readFile answered without content`);
+        }
+        const text = this.decoder.decode(file.content);
+        if (this.isDisposed) {
+            return;
+        }
+        const ytext = this.YjsDoc.getText(documentPath);
+        if (ytext.length === 0 && text.length > 0) {
+            // The shared text holds `\n` line endings only, as seeded by every other client
+            ytext.insert(0, normalizeLineEndings(text));
+        }
     }
 
     /**

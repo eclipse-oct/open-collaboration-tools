@@ -90,6 +90,8 @@ service process at a pinned version, so a client built against the old messages 
 When a guest opens a file the host's client has not opened, the host's service process reads the file
 with `fileSystem/readFile` and shares its content, with line endings normalized to `\n`. The host's
 client syncs it once it sends `document/open` for it (for example in reaction to `editorOpened`).
+If the file cannot be read (the path comes from the guest), nothing is shared, the failure is
+reported with an `error` notification, and `editorOpened` is sent all the same.
 
 All messages take a single object parameter, sent by name. The types are in
 [messages.ts](src/messages.ts).

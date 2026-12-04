@@ -6,9 +6,10 @@
 
 import * as types from 'open-collaboration-protocol';
 import { BinaryData, BinaryResponse, CloseSessionRequest, CloseTextDocument, CreateRoomRequest, DidChangeTextDocument, DidChangeTextSelection,
-    fromBinaryMessage, InternalError, JoinRoomRequest, LoginRequest, OpenTextDocument,
+    fromBinaryMessage, JoinRoomRequest, LoginRequest, OpenTextDocument,
     SessionData, toBinaryMessage } from './messages.js';
 import { CollaborationInstance, CollaborationInstanceOptions } from './collaboration-instance.js';
+import { reportErrors, sendError } from './error-reporting.js';
 import { CancellationToken, MessageConnection } from 'vscode-jsonrpc';
 
 export class MessageHandler {
@@ -34,7 +35,7 @@ export class MessageHandler {
         clientCommunication.onRequest(CloseTextDocument, params => this.currentCollaborationInstance?.closeTextDocument(params));
         clientCommunication.onRequest(DidChangeTextDocument, params => this.currentCollaborationInstance?.didChangeTextDocument(params));
         clientCommunication.onRequest(DidChangeTextSelection, params => this.currentCollaborationInstance?.didChangeTextSelection(params));
-        clientCommunication.onError(([error]) => this.sendError(error));
+        clientCommunication.onError(([error]) => sendError(clientCommunication, error));
 
         clientCommunication.onRequest(async (method, params) => {
             if(!types.isArray(params) || params.length === 0 || typeof params[params.length - 1] !== 'string') {
@@ -57,7 +58,7 @@ export class MessageHandler {
                 data: toBinaryMessage(result),
             } as BinaryResponse : result;
         });
-        clientCommunication.onNotification(this.reportErrors(async (method: string, params: unknown) => {
+        clientCommunication.onNotification(reportErrors(clientCommunication, async (method: string, params: unknown) => {
             if(!types.isArray(params) || params.length === 0 || typeof params[params.length - 1] !== 'string') {
                 throw new Error(`Invalid parameters for non service process specific notification or broadcast with method: ${method}, missing target or 'broadcast'`);
             }
@@ -77,29 +78,6 @@ export class MessageHandler {
                 this.currentCollaborationInstance?.octConnection.sendNotification(method, metaDataParam, ...messageParams);
             }
         }));
-    }
-
-    /**
-     * Notification handlers have no response to carry an error back. vscode-jsonrpc hands a thrown
-     * error to the connection's logger, which is a no-op here (stdout is the channel to the
-     * client, so the process must not log), and does not catch a rejected promise at all. Errors
-     * are therefore reported to the client with an `error` notification.
-     */
-    protected reportErrors<P extends unknown[]>(handler: (...params: P) => unknown): (...params: P) => void {
-        return (...params) => {
-            try {
-                Promise.resolve(handler(...params)).catch(error => this.sendError(error));
-            } catch (error) {
-                this.sendError(error);
-            }
-        };
-    }
-
-    protected sendError(error: unknown): void {
-        const { message, stack } = error instanceof Error ? error : { message: String(error), stack: undefined };
-        this.clientCommunication.sendNotification(InternalError, { message, stack }).catch(() => {
-            // The connection to the client is gone, there is no one left to report to
-        });
     }
 
     async login(_params: void, cancellationToken: CancellationToken = CancellationToken.None): Promise<string> {

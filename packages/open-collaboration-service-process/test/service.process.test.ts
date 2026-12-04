@@ -7,7 +7,7 @@
 import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
 import { realpathSync } from 'fs';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
-import { Authentication, BinaryData, CloseSessionRequest, CreateRoomRequest, fromBinaryMessage, GetDocumentContent, JoinRoomRequest, JoinSessionRequest, OnInitNotification, PeerInfoNotification, PeerLeftNotification, toBinaryMessage, UpdateTextSelection } from 'open-collaboration-service-process';
+import { Authentication, BinaryData, CloseSessionRequest, CreateRoomRequest, EditorOpenedNotification, fromBinaryMessage, GetDocumentContent, InternalError, JoinRoomRequest, JoinSessionRequest, OnInitNotification, PeerInfoNotification, PeerLeftNotification, toBinaryMessage, UpdateTextSelection } from 'open-collaboration-service-process';
 import { Deferred, FileData } from 'open-collaboration-protocol';
 import { createMessageConnection, Message, MessageConnection, StreamMessageReader, StreamMessageWriter } from 'vscode-jsonrpc/node.js';
 import { FakeVersionedClient } from './fake-versioned-client.js';
@@ -227,6 +227,46 @@ describe('Service Process', () => {
         expect(new TextDecoder().decode(guestContent.content)).toEqual(realDiskContent);
         const hostContent = await host.communicationHandler.sendRequest(GetDocumentContent, path) as unknown as FileData;
         expect(new TextDecoder().decode(hostContent.content)).toEqual(realDiskContent);
+    }, 60000);
+
+    test('a file the host cannot read for a guest is reported, without terminating the host\'s service process', async () => {
+        // The path of editor.open comes from a guest and may not be a readable file on the host.
+        // The OCP connection does not await the handler, so its rejection used to be unhandled and
+        // terminated the host's service process, ending the session.
+        const path = 'testFolder/does-not-exist.txt';
+
+        host.communicationHandler.onNotification(Authentication, (token) => {
+            makeSimpleLoginRequest(token, 'host');
+        });
+        host.communicationHandler.onRequest(JoinSessionRequest, () => true);
+        host.communicationHandler.onRequest('fileSystem/readFile', () => {
+            throw new Error(`File not found: ${path}`);
+        });
+        const errors: string[] = [];
+        host.communicationHandler.onNotification(InternalError, error => errors.push(error.message));
+        const editorOpened = new Deferred<string>();
+        host.communicationHandler.onNotification(EditorOpenedNotification, documentPath => editorOpened.resolve(documentPath));
+
+        const initDeferred = new Deferred();
+        guest.communicationHandler.onNotification(Authentication, (token) => {
+            makeSimpleLoginRequest(token, 'guest');
+        });
+        guest.communicationHandler.onNotification(OnInitNotification, () => initDeferred.resolve());
+
+        const { roomId } = await host.communicationHandler.sendRequest(CreateRoomRequest, { name: 'test', folders: ['testFolder'] });
+        await guest.communicationHandler.sendRequest(JoinRoomRequest, roomId);
+        await initDeferred.promise;
+
+        const guestEditor = new FakeVersionedClient(guest.communicationHandler, path, '');
+        guestEditor.sendOpen();
+
+        // The host's client is still told, it decides whether it can open the file
+        expect(await editorOpened.promise).toEqual(path);
+        await waitUntil(async () => errors.length > 0, 'the failed read to be reported to the host\'s client');
+        expect(errors[0]).toContain('File not found');
+        // The host's service process is still alive and answers, here with the same read failure
+        expect(host.process.exitCode).toBeNull();
+        await expect(host.communicationHandler.sendRequest(GetDocumentContent, path)).rejects.toThrow('File not found');
     }, 60000);
 
     test('guest opening a document the host has not seen yet does not duplicate the content', async () => {
