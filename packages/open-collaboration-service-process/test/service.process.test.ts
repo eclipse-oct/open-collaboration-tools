@@ -164,6 +164,7 @@ describe('Service Process', () => {
         guestEditor.type(5, 5, ' NEW');
 
         await waitUntil(async () => hostEditor.text === 'HELLO NEW WORLD!', 'the guest\'s change to reach the host\'s editor');
+        expect([...hostEditor.requestErrors, ...guestEditor.requestErrors]).toEqual([]);
 
     }, 60000);
 
@@ -413,6 +414,7 @@ describe('Service Process', () => {
         await waitUntil(async () => hostEditor.text === expected && guestEditor.text === expected,
             `both editors to show "${expected}"`);
         expect(hostEditor.edits.map(edit => edit.baseVersion)).toEqual([0, 1]);
+        expect([...hostEditor.requestErrors, ...guestEditor.requestErrors]).toEqual([]);
         for (const client of [host, guest]) {
             const shared = await client.communicationHandler.sendRequest(GetDocumentContent, path) as unknown as FileData;
             expect(new TextDecoder().decode(shared.content)).toEqual(expected);

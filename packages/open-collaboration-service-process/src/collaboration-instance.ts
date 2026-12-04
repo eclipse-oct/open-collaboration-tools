@@ -232,8 +232,7 @@ export class CollaborationInstance implements types.Disposable {
         }
         if (!types.isObject<OpenTextDocumentParams>(params) || typeof params.path !== 'string' || typeof params.text !== 'string'
             || !Number.isInteger(params.version) || !Number.isInteger(params.openId)) {
-            console.error(`Invalid document/open, the document is not synced: ${JSON.stringify(types.isObject(params) ? { ...params, text: undefined } : params)}`);
-            return;
+            throw new Error(`Invalid document/open, the document is not synced: ${JSON.stringify(types.isObject(params) ? { ...params, text: undefined } : params)}`);
         }
         const path = params.path;
         this.yjsDocuments.get(path)?.dispose();
@@ -256,18 +255,17 @@ export class CollaborationInstance implements types.Disposable {
      */
     closeTextDocument(params: CloseTextDocumentParams): void {
         if (!types.isObject<CloseTextDocumentParams>(params) || typeof params.path !== 'string') {
-            console.error(`Invalid document/close: ${JSON.stringify(params)}`);
-            return;
+            throw new Error(`Invalid document/close: ${JSON.stringify(params)}`);
         }
         this.closeDocument(params.path);
     }
 
     didChangeTextDocument(params: DidChangeTextDocumentParams): void {
-        this.getOpenDocument('document/didChange', params)?.didChange(params.version, params.changes);
+        this.getOpenDocument('document/didChange', params).didChange(params.version, params.changes);
     }
 
     didChangeTextSelection(params: DidChangeTextSelectionParams): void {
-        this.getOpenDocument('document/didChangeSelection', params)?.didChangeSelection(params.version, params.selections);
+        this.getOpenDocument('document/didChangeSelection', params).didChangeSelection(params.version, params.selections);
     }
 
     /**
@@ -280,14 +278,13 @@ export class CollaborationInstance implements types.Disposable {
         }
     }
 
-    private getOpenDocument(method: string, params: { path: string }): VersionedClientDocument | undefined {
+    private getOpenDocument(method: string, params: { path: string }): VersionedClientDocument {
         if (!types.isObject<{ path: string }>(params) || typeof params.path !== 'string') {
-            console.error(`Invalid ${method}: ${JSON.stringify(params)}`);
-            return undefined;
+            throw new Error(`Invalid ${method}: ${JSON.stringify(params)}`);
         }
         const document = this.yjsDocuments.get(params.path);
         if (!document) {
-            console.error(`Document ${params.path} has not been opened with document/open`);
+            throw new Error(`Invalid ${method}, the document ${params.path} has not been opened with document/open`);
         }
         return document;
     }

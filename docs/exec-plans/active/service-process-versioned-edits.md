@@ -317,3 +317,11 @@ text. Resolving `false` instead would duplicate the text if the echo was our edi
   - The host seeds a file a guest opened first with normalized line endings, like every other seed.
   - `document/*` notifications with missing or positional params are logged and ignored;
     `document/open` after the session closed is ignored; `--edit-timeout` rejects non-integers.
+- 2026-12-04 — The client → service `document/*` messages are requests instead of notifications,
+  superseding "logged and ignored" in the previous entry and the kinds in the message table above.
+  The service process must not write to stdout, and a notification handler's error never reached the
+  client (vscode-jsonrpc hands it to a no-op logger, and an async handler's rejection crashed the
+  process). Invalid params, and `didChange`/`didChangeSelection` for an unopened path, are now
+  answered with an error. Ordering is unchanged: requests are handled in the order they were sent,
+  so clients do not wait for an answer before the next message. Other notifications that fail are
+  reported with the `error` notification.

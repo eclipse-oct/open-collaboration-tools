@@ -94,12 +94,18 @@ client syncs it once it sends `document/open` for it (for example in reaction to
 All messages take a single object parameter, sent by name. The types are in
 [messages.ts](src/messages.ts).
 
+The messages from the client are requests, so that one the service process cannot handle is answered
+with an error: invalid parameters, or a `document/didChange` or `document/didChangeSelection` for a
+path that has not been opened with `document/open`. The service process handles them in the order
+they were sent, so do not wait for an answer before sending the next message. The answer to
+`document/open` arrives once the document is shared, which for a guest involves the host.
+
 | Direction | Message | Kind | Payload |
 |---|---|---|---|
-| client → service | `document/open` | notification | `{ path, openId, text, version, eol? }` |
-| client → service | `document/close` | notification | `{ path }` |
-| client → service | `document/didChange` | notification | `{ path, version, changes: TextDocumentInsert[] }` |
-| client → service | `document/didChangeSelection` | notification | `{ path, version, selections: ClientTextSelection[] }` |
+| client → service | `document/open` | request | `{ path, openId, text, version, eol? }` → `null` |
+| client → service | `document/close` | request | `{ path }` → `null` |
+| client → service | `document/didChange` | request | `{ path, version, changes: TextDocumentInsert[] }` → `null` |
+| client → service | `document/didChangeSelection` | request | `{ path, version, selections: ClientTextSelection[] }` → `null` |
 | service → client | `document/applyEdit` | request | `{ path, openId, baseVersion, changes: TextDocumentInsert[] }` → `{ result: 'applied' \| 'outdated' \| 'notOpen' }` |
 | service → client | `document/getBuffer` | request | `{ path, openId }` → `{ text, version }`, or `null` if the document is not open |
 
@@ -181,6 +187,10 @@ A client that does not answer `document/getBuffer` is waited for. A `document/ge
 (an error response or an invalid answer) is retried after 250 ms, 1 s and 4 s. If every attempt
 fails, the service process stops syncing the document, as if it had received `document/close`, and
 logs an error. The client has to send `document/open` again to resume.
+
+Any other notification the service process fails to handle is reported to the client with an `error`
+notification (`{ message, stack? }`), since a notification has no answer to carry the error and the
+service process does not write to stdout, the channel to the client.
 
 ## Release
 

@@ -90,6 +90,10 @@ export const GetDocumentContent = new RequestType<string, BinaryData, void>(ToSe
 //
 // All messages take a single object parameter, sent by name. vscode-jsonrpc and lsp4j both send a
 // single-parameter message that way, and vscode-jsonrpc also accepts it wrapped in an array.
+//
+// The messages from the client are requests, so that a message the service process cannot handle is
+// answered with an error. They are handled in the order they were sent: the client does not need to
+// wait for an answer before it sends the next message.
 
 export namespace DocumentMessages {
     export const OPEN = 'document/open';
@@ -128,7 +132,7 @@ export interface OpenTextDocumentParams {
  * Starts the versioned synchronization of a document. Opening a path that is already open replaces
  * the document, as if it was closed first.
  */
-export const OpenTextDocument = new NotificationType<OpenTextDocumentParams>(DocumentMessages.OPEN);
+export const OpenTextDocument = new RequestType<OpenTextDocumentParams, void, void>(DocumentMessages.OPEN);
 
 export interface CloseTextDocumentParams {
     path: string
@@ -137,7 +141,7 @@ export interface CloseTextDocumentParams {
 /**
  * Stops the synchronization of a document. Its pending edit, if any, is abandoned.
  */
-export const CloseTextDocument = new NotificationType<CloseTextDocumentParams>(DocumentMessages.CLOSE);
+export const CloseTextDocument = new RequestType<CloseTextDocumentParams, void, void>(DocumentMessages.CLOSE);
 
 export interface DidChangeTextDocumentParams {
     path: string
@@ -154,7 +158,7 @@ export interface DidChangeTextDocumentParams {
  * Reports a change of the client's buffer, made by the user or by an applied `document/applyEdit`.
  * Must be sent as soon as the buffer changed, before any later message about the document.
  */
-export const DidChangeTextDocument = new NotificationType<DidChangeTextDocumentParams>(DocumentMessages.DID_CHANGE);
+export const DidChangeTextDocument = new RequestType<DidChangeTextDocumentParams, void, void>(DocumentMessages.DID_CHANGE);
 
 export interface DidChangeTextSelectionParams {
     path: string
@@ -167,7 +171,7 @@ export interface DidChangeTextSelectionParams {
  * Reports the client's selections of a document. The offsets and the version need to be read
  * together, at a moment when every change of the buffer has been reported.
  */
-export const DidChangeTextSelection = new NotificationType<DidChangeTextSelectionParams>(DocumentMessages.DID_CHANGE_SELECTION);
+export const DidChangeTextSelection = new RequestType<DidChangeTextSelectionParams, void, void>(DocumentMessages.DID_CHANGE_SELECTION);
 
 export interface ApplyEditParams {
     path: string

@@ -39,6 +39,9 @@ export class FakeVersionedClient {
     /** Requests are handled one after the other, in the order they arrived */
     private queue: Promise<unknown> = Promise.resolve();
 
+    /** Errors answered to the `document/*` requests this client sent */
+    readonly requestErrors: Error[] = [];
+
     constructor(readonly connection: MessageConnection, readonly path: string, public text: string) {
         connection.onRequest(ApplyEditRequest, params => this.enqueue(() => this.applyEdit(params)));
         connection.onRequest(GetBufferRequest, params => this.enqueue(() => this.getBuffer(params)));
@@ -46,7 +49,7 @@ export class FakeVersionedClient {
 
     /** Opens the document with the service process */
     sendOpen(): void {
-        this.connection.sendNotification(OpenTextDocument, { path: this.path, text: this.text, version: this.version, openId: this.openId });
+        this.send(this.connection.sendRequest(OpenTextDocument, { path: this.path, text: this.text, version: this.version, openId: this.openId }));
     }
 
     /** Opens the document anew, with a new counter that starts at `version` */
@@ -59,7 +62,7 @@ export class FakeVersionedClient {
 
     close(): void {
         this.open = false;
-        this.connection.sendNotification(CloseTextDocument, { path: this.path });
+        this.send(this.connection.sendRequest(CloseTextDocument, { path: this.path }));
     }
 
     private isOpen(params: { path: string, openId: number }): boolean {
@@ -72,7 +75,7 @@ export class FakeVersionedClient {
     }
 
     selectAt(offset: number, version = this.version): void {
-        this.connection.sendNotification(DidChangeTextSelection, { path: this.path, version, selections: [{ start: offset, end: offset, isReversed: false }] });
+        this.send(this.connection.sendRequest(DidChangeTextSelection, { path: this.path, version, selections: [{ start: offset, end: offset, isReversed: false }] }));
     }
 
     private getBuffer(params: { path: string, openId: number }): DocumentBuffer | null {
@@ -113,7 +116,15 @@ export class FakeVersionedClient {
             text: change.text
         })));
         this.version += versionStep;
-        this.connection.sendNotification(DidChangeTextDocument, { path: this.path, version: this.version, changes });
+        this.send(this.connection.sendRequest(DidChangeTextDocument, { path: this.path, version: this.version, changes }));
+    }
+
+    /**
+     * Like a real client, does not wait for the answer before it sends the next message: the
+     * service process handles them in the order they were sent.
+     */
+    private send(request: Promise<void>): void {
+        request.catch(error => this.requestErrors.push(error));
     }
 
     private enqueue<T>(handle: () => T | Promise<T>): Promise<T> {

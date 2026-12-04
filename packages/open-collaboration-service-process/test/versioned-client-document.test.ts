@@ -62,16 +62,16 @@ function setup(text: string, options: { editTimeout?: number, shared?: string } 
         }
     });
     let document: VersionedClientDocument | undefined = open({ path: PATH, text, version: 0, openId: client.openId });
-    service.onNotification(OpenTextDocument, params => {
+    service.onRequest(OpenTextDocument, params => {
         document?.dispose();
         document = open(params);
     });
-    service.onNotification(CloseTextDocument, () => {
+    service.onRequest(CloseTextDocument, () => {
         document?.dispose();
         document = undefined;
     });
-    service.onNotification(DidChangeTextDocument, params => document?.didChange(params.version, params.changes));
-    service.onNotification(DidChangeTextSelection, params => document?.didChangeSelection(params.version, params.selections));
+    service.onRequest(DidChangeTextDocument, params => document?.didChange(params.version, params.changes));
+    service.onRequest(DidChangeTextSelection, params => document?.didChangeSelection(params.version, params.selections));
     clientConnection.listen();
     service.listen();
     return {
@@ -239,7 +239,7 @@ describe('VersionedClientDocument', () => {
 
     test('changes that do not fit the buffer are recovered from', async () => {
         const setup_ = setup('abc');
-        setup_.client.connection.sendNotification(DidChangeTextDocument, { path: PATH, version: 1, changes: [{ startOffset: 10, text: 'x' }] });
+        void setup_.client.connection.sendRequest(DidChangeTextDocument, { path: PATH, version: 1, changes: [{ startOffset: 10, text: 'x' }] });
         setup_.client.version = 1;
         await waitUntil(() => setup_.errors.some(error => error.includes('do not fit')));
         // The mirror is at the client's version again: its next change is accepted
