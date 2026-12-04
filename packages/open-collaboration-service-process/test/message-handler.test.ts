@@ -9,7 +9,7 @@ import { describe, expect, test } from 'vitest';
 import type * as types from 'open-collaboration-protocol';
 import { CancellationTokenSource, createMessageConnection, MessageConnection, StreamMessageReader, StreamMessageWriter } from 'vscode-jsonrpc/node.js';
 import { MessageHandler } from '../src/message-handler.js';
-import { CreateRoomRequest, JoinRoomRequest, LoginRequest } from '../src/messages.js';
+import { CreateRoomRequest, InternalError, JoinRoomRequest, LoginRequest } from '../src/messages.js';
 
 async function waitUntil(predicate: () => boolean): Promise<void> {
     const deadline = Date.now() + 2000;
@@ -101,5 +101,20 @@ describe('MessageHandler cancellation forwarding', () => {
 
         await expect(pending).rejects.toThrow();
         expect(capture.signal?.aborted).toBe(true);
+    });
+});
+
+describe('MessageHandler error reporting', () => {
+    test('an error thrown by a notification handler is reported to the client with an error notification', async () => {
+        const { client, server } = createConnectionPair();
+        new MessageHandler(createNeverSettlingConnectionProvider({}), server);
+        const errors: Array<{ message: string, stack?: string }> = [];
+        client.onNotification(InternalError, error => errors.push(error));
+
+        // Lacks the target the catch-all notification handler requires
+        await client.sendNotification('some/notification', 42);
+
+        await waitUntil(() => errors.length > 0);
+        expect(errors[0].message).toContain('missing target');
     });
 });

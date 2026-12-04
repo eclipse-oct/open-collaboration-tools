@@ -5,10 +5,11 @@
 // ******************************************************************************
 
 import * as types from 'open-collaboration-protocol';
-import { BinaryData, BinaryResponse, CloseSessionRequest, CreateRoomRequest, fromBinaryMessage, InternalError, JoinRoomRequest,
-    LoginRequest, OpenDocument,
-    SessionData, toBinaryMessage, UpdateDocumentContent, UpdateTextSelection } from './messages.js';
-import { CollaborationInstance } from './collaboration-instance.js';
+import { BinaryData, BinaryResponse, CloseSessionRequest, CloseTextDocument, CreateRoomRequest, DidChangeTextDocument, DidChangeTextSelection,
+    fromBinaryMessage, JoinRoomRequest, LoginRequest, OpenTextDocument,
+    SessionData, toBinaryMessage } from './messages.js';
+import { CollaborationInstance, CollaborationInstanceOptions } from './collaboration-instance.js';
+import { reportErrors, sendError } from './error-reporting.js';
 import { CancellationToken, MessageConnection } from 'vscode-jsonrpc';
 
 export class MessageHandler {
@@ -17,7 +18,8 @@ export class MessageHandler {
 
     protected lastRequestId = 0;
 
-    constructor(private octConnectionProvider: types.ConnectionProvider, private clientCommunication: MessageConnection) {
+    constructor(private octConnectionProvider: types.ConnectionProvider, private clientCommunication: MessageConnection,
+        private options: CollaborationInstanceOptions = {}) {
         clientCommunication.onRequest(LoginRequest, this.login.bind(this));
         clientCommunication.onRequest(JoinRoomRequest, this.joinRoom.bind(this));
         clientCommunication.onRequest(CreateRoomRequest, this.createRoom.bind(this));
@@ -27,10 +29,13 @@ export class MessageHandler {
                 this.currentCollaborationInstance = undefined;
             }
         });
-        clientCommunication.onNotification(OpenDocument, (p1, p2, p3) => this.currentCollaborationInstance?.registerYjsObject(p1, p2, p3));
-        clientCommunication.onNotification(UpdateTextSelection, (p1, p2) => this.currentCollaborationInstance?.updateYjsObjectSelection(p1, p2));
-        clientCommunication.onNotification(UpdateDocumentContent, (p1, p2) => this.currentCollaborationInstance?.updateYjsObjectContent(p1, p2));
-        clientCommunication.onError(([error]) => clientCommunication.sendNotification(InternalError, {message: error.message, stack: error.stack}));
+        // Registered explicitly: the catch-all handlers below would forward them to the session.
+        // The parameters are validated by the collaboration instance, an error is answered to the client.
+        clientCommunication.onRequest(OpenTextDocument, params => this.currentCollaborationInstance?.openTextDocument(params));
+        clientCommunication.onRequest(CloseTextDocument, params => this.currentCollaborationInstance?.closeTextDocument(params));
+        clientCommunication.onRequest(DidChangeTextDocument, params => this.currentCollaborationInstance?.didChangeTextDocument(params));
+        clientCommunication.onRequest(DidChangeTextSelection, params => this.currentCollaborationInstance?.didChangeTextSelection(params));
+        clientCommunication.onError(([error]) => sendError(clientCommunication, error));
 
         clientCommunication.onRequest(async (method, params) => {
             if(!types.isArray(params) || params.length === 0 || typeof params[params.length - 1] !== 'string') {
@@ -53,7 +58,7 @@ export class MessageHandler {
                 data: toBinaryMessage(result),
             } as BinaryResponse : result;
         });
-        clientCommunication.onNotification(async (method, params) => {
+        clientCommunication.onNotification(reportErrors(clientCommunication, async (method: string, params: unknown) => {
             if(!types.isArray(params) || params.length === 0 || typeof params[params.length - 1] !== 'string') {
                 throw new Error(`Invalid parameters for non service process specific notification or broadcast with method: ${method}, missing target or 'broadcast'`);
             }
@@ -72,7 +77,7 @@ export class MessageHandler {
             } else {
                 this.currentCollaborationInstance?.octConnection.sendNotification(method, metaDataParam, ...messageParams);
             }
-        });
+        }));
     }
 
     async login(_params: void, cancellationToken: CancellationToken = CancellationToken.None): Promise<string> {
@@ -126,7 +131,7 @@ export class MessageHandler {
 
     onConnection(connection: types.ProtocolBroadcastConnection, host: boolean, workspace?: types.Workspace) {
         this.currentCollaborationInstance?.dispose();
-        this.currentCollaborationInstance = new CollaborationInstance(connection, this.clientCommunication, host, workspace);
+        this.currentCollaborationInstance = new CollaborationInstance(connection, this.clientCommunication, host, workspace, this.options);
     }
 
     dispose() {
