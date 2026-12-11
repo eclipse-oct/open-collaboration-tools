@@ -16,11 +16,12 @@ The artifact needs to be cjs to be able to be bundled and made into an SEA becau
 Start the process by either using [Node.js](https://nodejs.org) to call `process.js` or use a prebuilt executable:
 
 ```sh
-node ./lib/process.js --server-address http://localhost:8100 --auth-token <your-auth-token>
+OCT_AUTH_TOKEN=<your-auth-token> node ./lib/process.js --server-address http://localhost:8100
 ```
 
 - `--server-address` (**required**): The address of the collaboration server to connect to (e.g., `https://api.open-collab.tools`).
-- `--auth-token` (**optional**): The authentication token to use for the session, if saved by the application from a previous login
+- `OCT_AUTH_TOKEN` (**optional**, environment variable): The authentication token to use for the session, if saved by the application from a previous login. Set it only in the environment of the spawned service process (e.g. `ProcessBuilder.environment()` in Java), never in a shell profile or system-wide, where every process the user starts would inherit it.
+- `--auth-token` (**optional**, deprecated): The same token as a command-line argument, which takes precedence over `OCT_AUTH_TOKEN`. Avoid it: any local user can read a process's command line (e.g. with `ps`), but not its environment. It will be removed in 0.5.0.
 - `--edit-timeout` (**optional**): How long, in milliseconds, to wait for the answer to a `document/applyEdit` before the client's buffer is read anew with `document/getBuffer`. Defaults to 5000; `0` waits forever. Anything but a non-negative integer is rejected at startup.
 
 ### Communication Protocol
