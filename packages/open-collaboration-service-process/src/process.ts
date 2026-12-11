@@ -18,6 +18,7 @@ initializeProtocol({
 program
     .option('--server-address <server-address>', 'The address of the server to connect to')
     .option('--auth-token <auth-token>', 'The authentication token to use if available')
+    .option('--client <client>', 'The name and version of the native client using the service process')
     .option('--edit-timeout <milliseconds>', 'How long to wait for the client to answer a document/applyEdit before reading its buffer anew. 0 waits forever.', parseMilliseconds);
 
 function parseMilliseconds(value: string): number {
@@ -44,7 +45,8 @@ const connectionProvider = new ConnectionProvider({
     },
     transports: [SocketIoTransportProvider],
     url: args.serverAddress  ?? '',
-    userToken: args.authToken
+    userToken: args.authToken,
+    client: args.client
 });
 
 new MessageHandler(connectionProvider, communicationHandler, { editTimeout: args.editTimeout });
