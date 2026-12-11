@@ -35,8 +35,8 @@
   },
   "dependencies": {
     "lodash": "~4.17.21",
-    "open-collaboration-protocol": "~0.3.3",
-    "open-collaboration-yjs": "~0.3.1"
+    "open-collaboration-protocol": "~0.4.0",
+    "open-collaboration-yjs": "~0.4.0"
   },
   "devDependencies": {
     "@types/vscode": "^1.89.0"
