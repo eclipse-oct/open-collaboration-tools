@@ -16,7 +16,14 @@ import { reportErrors } from './error-reporting.js';
 export interface CollaborationInstanceOptions {
     /** See {@link VersionedClientDocumentOptions.editTimeout} */
     editTimeout?: number;
+    /**
+     * How long, in milliseconds, a guest waits for the host's documents before it reads a file from
+     * the host instead. Defaults to {@link DEFAULT_HOST_STATE_TIMEOUT}.
+     */
+    hostStateTimeout?: number;
 }
+
+export const DEFAULT_HOST_STATE_TIMEOUT = 3000;
 
 export class CollaborationInstance implements types.Disposable {
 
@@ -34,6 +41,8 @@ export class CollaborationInstance implements types.Disposable {
     private yjsDocuments = new Map<string, VersionedClientDocument>();
 
     protected identity = new Deferred<types.Peer>();
+    /** Resolved once a guest has applied the complete state of the host's documents */
+    private hostState = new Deferred();
 
     private encoder = new TextEncoder();
     private decoder = new TextDecoder();
@@ -65,7 +74,12 @@ export class CollaborationInstance implements types.Disposable {
 
         this.yjsProvider = new OpenCollaborationYjsProvider(octConnection, this.YjsDoc, this.yjsAwareness, {
             resyncTimer: 10_000,
-            getHostId: () => this.isHost ? undefined : this.hostId
+            getHostId: () => this.isHost ? undefined : this.hostId,
+            onDidReceiveState: origin => {
+                if (origin === this.hostId) {
+                    this.hostState.resolve();
+                }
+            }
         });
         this.yjsProvider.connect();
         this.connectionDisposables.push(octConnection.onReconnect(() => {
@@ -160,12 +174,16 @@ export class CollaborationInstance implements types.Disposable {
             for (const guest of initData.guests) {
                 this.peers.set(guest.id, guest);
             }
+            // The sync of the constructor went out before the keys of the peers were known, so it reached no one
+            this.yjsProvider?.connect();
             this.clientConnection.sendNotification(OnInitNotification, initData);
         });
 
         clientConnection.onRequest(GetDocumentContent, async (documentPath) => {
             let fileContent: types.FileData | undefined = undefined;
-            if(this.YjsDoc.share.has(documentPath)) {
+            // Until a guest has the host's state, a shared document may be incomplete, or even
+            // empty: resolving a remote cursor at the end of a document creates it
+            if (await this.hasHostState() && this.YjsDoc.share.has(documentPath)) {
                 const text = this.YjsDoc.getText(documentPath);
                 fileContent = {
                     content: this.encoder.encode(text.toString()),
@@ -184,6 +202,25 @@ export class CollaborationInstance implements types.Disposable {
             } as BinaryResponse;
 
         });
+    }
+
+    /**
+     * Whether the shared documents are complete, as far as the host knows them. A guest waits for
+     * the host's state for a while, see {@link CollaborationInstanceOptions.hostStateTimeout}.
+     */
+    private async hasHostState(): Promise<boolean> {
+        if (this.isHost) {
+            return true;
+        }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<boolean>(resolve => {
+            timer = setTimeout(() => resolve(false), this.options.hostStateTimeout ?? DEFAULT_HOST_STATE_TIMEOUT);
+        });
+        try {
+            return await Promise.race([this.hostState.promise.then(() => true), timeout]);
+        } finally {
+            clearTimeout(timer);
+        }
     }
 
     /**

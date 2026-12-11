@@ -39,6 +39,11 @@ export interface YjsProviderOptions {
      * host asks everyone, which is quadratic once every peer does it.
      */
     getHostId?: () => string | undefined;
+    /**
+     * Called once the complete state of a peer's document has been applied (sync step 2), whether
+     * or not it contained anything new. Called with that peer's id.
+     */
+    onDidReceiveState?: (origin: string) => void;
 }
 
 export class OpenCollaborationYjsProvider extends ObservableV2<string> {
@@ -49,6 +54,7 @@ export class OpenCollaborationYjsProvider extends ObservableV2<string> {
     private applyingRemoteUpdate = false;
     private resyncInterval?: ReturnType<typeof setInterval>;
     private getHostId?: () => string | undefined;
+    private onDidReceiveState?: (origin: string) => void;
 
     constructor(connection: types.ProtocolBroadcastConnection, doc: Y.Doc, awareness: awarenessProtocol.Awareness, options?: YjsProviderOptions) {
         super();
@@ -56,6 +62,7 @@ export class OpenCollaborationYjsProvider extends ObservableV2<string> {
         this.doc = doc;
         this.awareness = awareness;
         this.getHostId = options?.getHostId;
+        this.onDidReceiveState = options?.onDidReceiveState;
         this.doc.on('update', this.yjsUpdateHandler.bind(this));
         this.awareness.on('update', this.yjsAwarenessUpdateHandler.bind(this));
 
@@ -101,6 +108,8 @@ export class OpenCollaborationYjsProvider extends ObservableV2<string> {
         }
         if (syncMessageType === syncProtocol.messageYjsSyncStep1) {
             this.connection.sync.dataUpdate(origin, this.encode(encoder));
+        } else if (syncMessageType === syncProtocol.messageYjsSyncStep2) {
+            this.onDidReceiveState?.(origin);
         }
     }
 
