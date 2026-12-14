@@ -1,5 +1,9 @@
 # Change Log of `open-collaboration-tools`
 
+## v0.4.1 (Dec. 2026)
+
+- Fixed an issue with terminal sharing on MacOS ([#235](https://github.com/eclipse-oct/open-collaboration-tools/pull/235)).
+
 ## v0.4.0 (Dec. 2026)
 
 - Add terminal sharing ([#218](https://github.com/eclipse-oct/open-collaboration-tools/pull/218)).
