@@ -1,5 +1,13 @@
 # Change Log of `open-collaboration-tools`
 
+## v0.4.0 (Dec. 2026)
+
+- Add terminal sharing ([#218](https://github.com/eclipse-oct/open-collaboration-tools/pull/218)).
+- Improve document sync ([#211](https://github.com/eclipse-oct/open-collaboration-tools/pull/211)).
+- Improve editor diff syncing ([#226](https://github.com/eclipse-oct/open-collaboration-tools/pull/226)).
+- Do not re-broadcast updates received from other peers ([#223](https://github.com/eclipse-oct/open-collaboration-tools/pull/223)).
+- Enable periodic resyncing by default and make it scale linearly with the number of peers ([#224](https://github.com/eclipse-oct/open-collaboration-tools/pull/224), [#229](https://github.com/eclipse-oct/open-collaboration-tools/pull/229)).
+
 ## v0.3.9 (Aug. 2026)
 
 - Ability for other extensions to create or join rooms through oct.joinRoom/oct.createRoom or vscode URIs ([#205](https://github.com/eclipse-oct/open-collaboration-tools/pull/205))
