@@ -37,6 +37,14 @@ The following environment variables are supported:
 | OCT_PING_INTERVAL | How often (in ms) the server pings a connected client to check it is still alive. Defaults to `25000` |
 | OCT_PING_TIMEOUT | How long (in ms) the server waits for a ping response before considering a connection dropped. Defaults to `20000` |
 
+Please note that some environment variables are security sensitive. Refer to the table below for more info:
+
+| Variable | Best Practices |
+|--------------------|---|
+| OCT_JWT_PRIVATE_KEY       | Should be set to a secret key value. Never deploy a public instance without this. |
+| OCT_ACTIVATE_SIMPLE_LOGIN | Should not be generally set. Try to prefer OAuth login providers if possible. |
+| OCT_CORS_ALLOWED_ORIGINS | Should be set to the origins that are allowed to reach this server (if used in a web environment). Set to `none` or similar to prevent websites from accessing this server. If not set, allows authenticated access from all origins. |
+
 ### Authentication provider configuration variables
 
 currently supported providers are:
