@@ -9,11 +9,11 @@ import * as Y from 'yjs';
 import * as monaco from 'monaco-editor';
 import * as awarenessProtocol from 'y-protocols/awareness';
 import * as types from 'open-collaboration-protocol';
-import { LOCAL_ORIGIN, OpenCollaborationYjsProvider, YTextChange, YTextChangeDelta } from 'open-collaboration-yjs';
-import { createMutex } from 'lib0/mutex';
+import { LOCAL_ORIGIN, OpenCollaborationYjsProvider } from 'open-collaboration-yjs';
 import { debounce } from 'lodash';
 import { MonacoCollabCallbacks } from './monaco-api.js';
 import { DisposablePeer } from './collaboration-peer.js';
+import { equalsIgnoringLineEndings, MonacoModelSync } from './monaco-text-sync.js';
 
 export type UsersChangeEvent = () => void;
 export type FileNameChangeEvent = (fileName: string) => void;
@@ -36,12 +36,9 @@ export class CollaborationInstance implements Disposable {
     protected readonly yjs: Y.Doc = new Y.Doc();
     protected readonly yjsAwareness: awarenessProtocol.Awareness;
     protected readonly yjsProvider: OpenCollaborationYjsProvider;
-    protected readonly yjsMutex = createMutex();
 
     protected readonly identity = new Deferred<types.Peer>();
-    protected readonly documentDisposables = new Map<string, DisposableCollection>();
     protected readonly peers = new Map<string, DisposablePeer>();
-    protected readonly throttles = new Map<string, () => void>();
     protected readonly decorations = new Map<DisposablePeer, monaco.editor.IEditorDecorationsCollection>();
     protected readonly usersChangedCallbacks: UsersChangeEvent[] = [];
     protected readonly fileNameChangeCallbacks: FileNameChangeEvent[] = [];
@@ -49,7 +46,14 @@ export class CollaborationInstance implements Disposable {
     protected readonly closeProposalCallbacks: CloseProposalEvent[] = [];
 
     protected currentPath?: string;
-    protected stopPropagation = false;
+    /**
+     * The sync between the model of the editor and the shared text of the path it displays.
+     * The editor has a single model, so there is one sync at a time.
+     */
+    protected documentSync?: MonacoModelSync;
+    protected readonly editorListeners = new DisposableCollection();
+    private awarenessListening = false;
+    private _stopPropagation = false;
 
     /** Path of the currently displayed proposal diff, if any. */
     private currentDiffPath?: string;
@@ -66,6 +70,20 @@ export class CollaborationInstance implements Disposable {
 
     private activeDiffEditor?: monaco.editor.IStandaloneDiffEditor;
     private diffEditorContainer?: HTMLElement;
+
+    /**
+     * While set, the changes the user makes to the editor are not shared, and the selection is not published.
+     */
+    protected get stopPropagation(): boolean {
+        return this._stopPropagation;
+    }
+
+    protected set stopPropagation(value: boolean) {
+        this._stopPropagation = value;
+        if (this.documentSync) {
+            this.documentSync.suspended = value;
+        }
+    }
 
     get following(): string | undefined {
         return this._following;
@@ -489,8 +507,8 @@ export class CollaborationInstance implements Disposable {
         this.currentDiffPath = undefined;
         this.diffCleanup = undefined;
         this.peers.clear();
-        this.documentDisposables.forEach(e => e.dispose());
-        this.documentDisposables.clear();
+        this.unbindDocument();
+        this.editorListeners.dispose();
     }
 
     leaveRoom() {
@@ -501,35 +519,28 @@ export class CollaborationInstance implements Disposable {
         return this.options.connection;
     }
 
-    protected pushDocumentDisposable(path: string, disposable: Disposable) {
-        let disposables = this.documentDisposables.get(path);
-        if (!disposables) {
-            disposables = new DisposableCollection();
-            this.documentDisposables.set(path, disposables);
-        }
-        disposables.push(disposable);
-    }
-
     protected registerEditorEvents(): void {
-        if (!this.options.editor) {
+        const editor = this.options.editor;
+        if (!editor) {
             return;
         }
-        const text = this.options.editor.getModel();
+        // The editor may be set more than once
+        this.editorListeners.dispose();
+        const text = editor.getModel();
         if (text) {
             this.registerTextDocument(text);
         }
 
-        this.options.editor.onDidChangeModelContent(event => {
-            if (text && !this.stopPropagation) {
-                this.updateTextDocument(event, text);
+        this.editorListeners.push(editor.onDidChangeCursorSelection(() => {
+            if (!this.stopPropagation) {
+                this.updateTextSelection(editor);
             }
-        });
+        }));
 
-        this.options.editor.onDidChangeCursorSelection(() => {
-            if (this.options.editor && !this.stopPropagation) {
-                this.updateTextSelection(this.options.editor);
-            }
-        });
+        if (this.awarenessListening) {
+            return;
+        }
+        this.awarenessListening = true;
 
         const awarenessDebounce = debounce(() => {
             this.rerenderPresence();
@@ -573,15 +584,16 @@ export class CollaborationInstance implements Disposable {
         if (!this.options.editor) {
             return;
         }
+        const model = this.options.editor.getModel();
+        if (!model) {
+            return;
+        }
         const uri = this.getResourceUri(selection.path);
-        const text = this.yjs.getText(selection.path);
 
-        const prevPath = this.currentPath;
         this.currentPath = selection.path;
-        if (prevPath !== selection.path) {
-            this.stopPropagation = true;
-            this.options.editor.setValue(text.toString());
-            this.stopPropagation = false;
+        if (!this.getDocumentSync(selection.path, model)) {
+            // The editor shows the shared text of the path. If it has not arrived yet, the sync fills it in.
+            this.bindDocument(selection.path, model, this.yjs.getText(selection.path).toString());
         }
 
         const filename = this.getHostPath(selection.path);
@@ -591,7 +603,6 @@ export class CollaborationInstance implements Disposable {
             this.notifyFileNameChanged(this._fileName);
         }
 
-        this.registerTextObserver(selection.path, this.options.editor.getModel()!, text);
         if (uri && selection.visibleRanges && selection.visibleRanges.length > 0) {
             const visibleRange = selection.visibleRanges[0];
             const range = new monaco.Range(visibleRange.start.line, visibleRange.start.character, visibleRange.end.line, visibleRange.end.character);
@@ -608,10 +619,13 @@ export class CollaborationInstance implements Disposable {
         const path = this.currentPath;
         if (path) {
             const ytext = this.yjs.getText(path);
+            // The offsets of the model are not the ones of the shared text if their line endings differ
+            const sync = this.getDocumentSync(path, document);
+            const offsetAt = (position: monaco.Position) => sync ? sync.sharedOffsetAt(position) : document.getOffsetAt(position);
             const textSelections: types.RelativeTextSelection[] = [];
             for (const selection of selections) {
-                const start = document.getOffsetAt(selection.getStartPosition());
-                const end = document.getOffsetAt(selection.getEndPosition());
+                const start = offsetAt(selection.getStartPosition());
+                const end = offsetAt(selection.getEndPosition());
                 const direction = selection.getDirection() === monaco.SelectionDirection.RTL
                     ? types.SelectionDirection.RightToLeft
                     : types.SelectionDirection.LeftToRight;
@@ -643,121 +657,79 @@ export class CollaborationInstance implements Disposable {
     protected async registerTextDocument(document: monaco.editor.ITextModel): Promise<void> {
         const uri = this.getResourceUri(`${this._workspaceName}/${this._fileName}`);
         const path = this.getProtocolPath(uri);
-        if (!this.currentPath || this.currentPath !== path) {
-            this.currentPath = path;
+        if (!path) {
+            return;
         }
-        if (path) {
-            const text = document.getValue();
-            const yjsText = this.yjs.getText(path);
-            let ytextContent = '';
-            if (this.isHost) {
-                this.yjs.transact(() => {
-                    yjsText.delete(0, yjsText.length);
-                    yjsText.insert(0, text);
-                });
-                ytextContent = yjsText.toString();
-            } else {
-                ytextContent = await this.readFile();
-                if (this._fileName !== this.previousFileName) {
-                    this.previousFileName = this._fileName;
-                    this.notifyFileNameChanged(this._fileName);
+        this.currentPath = path;
+        if (this.isHost) {
+            const sync = this.bindDocument(path, document).sync;
+            if (!sync.synced) {
+                // The editor of the host holds the document, whatever the path was shared with before
+                sync.seed();
+            }
+            return;
+        }
+        // The model is on its own until its content is known
+        this.unbindDocument();
+        const yjsText = this.yjs.getText(path);
+        let content: string | undefined;
+        if (yjsText.length === 0) {
+            try {
+                content = await this.readFile();
+            } catch (error) {
+                console.warn(`Failed to read '${path}' from the host`, error);
+            }
+        }
+        if (this._fileName !== this.previousFileName) {
+            this.previousFileName = this._fileName;
+            this.notifyFileNameChanged(this._fileName);
+        }
+        if (this.currentPath !== path || this.documentSync) {
+            // The editor went on to show something else while the file was read
+            return;
+        }
+        if (yjsText.length > 0) {
+            // A shared text that holds the document is authoritative
+            content = yjsText.toString();
+        }
+        // Content that was read from the host is not part of the shared text yet. The sync leaves
+        // the model alone until the host shares the path, and reconciles the two then.
+        this.bindDocument(path, document, content);
+    }
+
+    /**
+     * Makes the model the counterpart of the shared text of the path, replacing its content if one is given.
+     */
+    protected bindDocument(path: string, model: monaco.editor.ITextModel, content?: string): MonacoModelSync {
+        this.unbindDocument();
+        if (content !== undefined && !equalsIgnoringLineEndings(model.getValue(), content)) {
+            model.setValue(content);
+        }
+        const documentSync: MonacoModelSync = new MonacoModelSync(path, model, this.yjs.getText(path), {
+            onError: error => console.warn(`Failed to sync '${path}'`, error),
+            onDidSync: () => {
+                // The positions of the shared text may have had no counterpart in the model until now
+                if (this.documentSync === documentSync) {
+                    this.rerenderPresence();
                 }
             }
-            if (text !== ytextContent) {
-                this.yjsMutex(() => {
-                    document.setValue(ytextContent);
-                });
-            }
-            this.registerTextObserver(path, document, yjsText);
-        }
-    }
-
-    protected registerTextObserver(path: string, document: monaco.editor.ITextModel, yjsText: Y.Text): void {
-        const textObserver = this.documentDisposables.get(path);
-        if (textObserver) {
-            textObserver.dispose();
-        }
-
-        const resyncThrottle = this.getOrCreateThrottle(path, document);
-        const observer = (textEvent: Y.YTextEvent) => {
-            this.yjsMutex(async () => {
-                if (this.options.editor) {
-                    const changes = YTextChangeDelta.toChanges(textEvent.delta);
-                    const edits = this.createEditsFromTextEvent(changes, document);
-                    this.updateDocument(document, edits);
-                    resyncThrottle();
-                }
-            });
-        };
-        yjsText.observe(observer);
-        this.pushDocumentDisposable(path, { dispose: () => yjsText.unobserve(observer) });
-    }
-
-    protected updateDocument(document: monaco.editor.ITextModel, edits: monaco.editor.IIdentifiedSingleEditOperation[]): void {
-        document.pushStackElement();
-        document.pushEditOperations(null, edits, () => null);
-        document.pushStackElement();
-    }
-
-    private createEditsFromTextEvent(changes: YTextChange[], document: monaco.editor.ITextModel): monaco.editor.IIdentifiedSingleEditOperation[] {
-        const edits: monaco.editor.IIdentifiedSingleEditOperation[] = [];
-        changes.forEach(change => {
-            const start = document.getPositionAt(change.start);
-            const end = document.getPositionAt(change.end);
-            edits.push({
-                range: new monaco.Range(start.lineNumber, start.column, end.lineNumber, end.column),
-                text: change.text
-            });
         });
-        return edits;
+        documentSync.suspended = this.stopPropagation;
+        this.documentSync = documentSync;
+        return documentSync;
     }
 
-    protected updateTextDocument(event: monaco.editor.IModelContentChangedEvent, document: monaco.editor.ITextModel): void {
-        const path = this.currentPath;
-        if (path) {
-            this.yjsMutex(() => {
-                const ytext = this.yjs.getText(path);
-                this.yjs.transact(() => {
-                    for (const change of event.changes) {
-                        ytext.delete(change.rangeOffset, change.rangeLength);
-                        ytext.insert(change.rangeOffset, change.text);
-                    }
-                });
-                this.getOrCreateThrottle(path, document)();
-            });
-        }
+    protected unbindDocument(): void {
+        this.documentSync?.dispose();
+        this.documentSync = undefined;
     }
 
-    protected getOrCreateThrottle(path: string, document: monaco.editor.ITextModel): () => void {
-        let value = this.throttles.get(path);
-        if (!value) {
-            value = debounce(() => {
-                this.yjsMutex(() => {
-                    const yjsText = this.yjs.getText(path);
-                    const newContent = this.adjustEol(yjsText.toString(), document.getEndOfLineSequence());
-                    if (newContent !== document.getValue()) {
-                        this.updateDocumentContent(document, newContent);
-                    }
-                });
-            }, 100, {
-                leading: false,
-                trailing: true
-            });
-            this.throttles.set(path, value);
-        }
-        return value;
-    }
-
-    private updateDocumentContent(document: monaco.editor.ITextModel, newContent: string): void {
-        this.yjsMutex(() => {
-            if (this.options.editor) {
-                const edits: monaco.editor.IIdentifiedSingleEditOperation[] = [{
-                    range: document.getFullModelRange(),
-                    text: newContent
-                }];
-                this.updateDocument(document, edits);
-            }
-        });
+    /**
+     * Returns the sync of the model, if the model is the counterpart of the shared text of the path.
+     */
+    protected getDocumentSync(path: string, model: monaco.editor.ITextModel): MonacoModelSync | undefined {
+        const documentSync = this.documentSync;
+        return documentSync && documentSync.path === path && documentSync.model === model ? documentSync : undefined;
     }
 
     protected rerenderPresence() {
@@ -790,8 +762,9 @@ export class CollaborationInstance implements Disposable {
                     if (startIndex.index > endIndex.index) {
                         [startIndex, endIndex] = [endIndex, startIndex];
                     }
-                    const start = model.getPositionAt(startIndex.index);
-                    const end = model.getPositionAt(endIndex.index);
+                    const sync = this.getDocumentSync(path, model);
+                    const start = sync ? sync.positionAt(startIndex.index) : model.getPositionAt(startIndex.index);
+                    const end = sync ? sync.positionAt(endIndex.index) : model.getPositionAt(endIndex.index);
                     const inverted = (forward && end.lineNumber === 1) || (!forward && start.lineNumber === 1);
                     const range: monaco.IRange = {
                         startLineNumber: start.lineNumber,
@@ -884,20 +857,13 @@ export class CollaborationInstance implements Disposable {
         if (!this.currentPath) {
             return '';
         }
-        const path = this.getHostPath(this.currentPath);
-
-        if (this.yjs.share.has(path)) {
-            const stringValue = this.yjs.getText(path);
-            return stringValue.toString();
-        } else {
-            const file = await this.connection.fs.readFile(this.host?.id, path);
-            const decoder = new TextDecoder();
-            return decoder.decode(file.content);
+        // The shared text is keyed by the path that includes the workspace, the host expects the one without it
+        const yjsText = this.yjs.getText(this.currentPath);
+        if (yjsText.length > 0) {
+            return yjsText.toString();
         }
-    }
-
-    private adjustEol(text: string, eol: monaco.editor.EndOfLineSequence): string {
-        const newEol = eol === monaco.editor.EndOfLineSequence.LF ? '\n' : '\r\n';
-        return text.replace(/\r?\n/g, newEol);
+        const file = await this.connection.fs.readFile(this.host?.id, this.getHostPath(this.currentPath));
+        const decoder = new TextDecoder();
+        return decoder.decode(file.content);
     }
 }
